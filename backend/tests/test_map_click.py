@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 warnings.filterwarnings("ignore")
 
 import index  # noqa: E402
+import cf_core  # noqa: E402  (on the path once index loads the engine)
 
 
 def post_scene(body):
@@ -94,12 +95,7 @@ class AroundViewTests(unittest.TestCase):
             m = p["metrics"]
             for flag in ("star_drawn_right", "quick_drawn_right", "safe_drawn_right"):
                 self.assertTrue(m[flag], (which, flag))
-        # The shared map reports the same flags; there they may be false.
-        _, shared = index.route("GET", "/api/scene", "dataset=pima", None)
-        for p in shared["panels"].values():
-            for flag in ("star_drawn_right", "quick_drawn_right", "safe_drawn_right",
-                         "sparse_drawn_right"):
-                self.assertIsInstance(p["metrics"][flag], bool)
+
 
     def test_clicking_the_quick_change_gives_that_change(self):
         for which in ("linear", "mlp"):
@@ -125,6 +121,56 @@ class AroundViewTests(unittest.TestCase):
             code, _ = post_scene({"dataset": "pima", "view": "around", "point": [0, 0],
                                   "plane": plane})
             self.assertEqual(code, 400, plane)
+
+
+def _dist(c, lines):
+    return cf_core._dist_to_lines([c["x"], c["y"]], lines) if lines else float("inf")
+
+
+class SharedMapSideTests(unittest.TestCase):
+    """The shared map is drawn on a slice through the person, so the star and all three
+    changes land on the side of their line where they really are, on both maps. The
+    fewest-changes mark may be moved a little for that (sparse_moved)."""
+
+    def test_every_mark_on_its_real_side(self):
+        marks = tight = 0
+        for ds, ids in (("pima", range(0, 768, 37)), ("cancer", range(0, 569, 41))):
+            for lens in ("pca", "eclipse"):
+                for i in ids:
+                    _, s = index.route("GET", "/api/scene", f"dataset={ds}&query={i}&lens={lens}", None)
+                    for which, p in s["panels"].items():
+                        m = p["metrics"]
+                        where = (ds, lens, i, which)
+                        self.assertTrue(m["star_drawn_right"], where)
+                        if not m["pred_bad"]:
+                            continue
+                        self.assertTrue(m["quick_drawn_right"], where)
+                        self.assertTrue(m["sparse_drawn_right"], where)
+                        if m["safe_ok"]:
+                            self.assertTrue(m["safe_drawn_right"], where)
+                        # each mark is drawn clear of its own line, not on it
+                        span = s["bounds"]["x"][1] - s["bounds"]["x"][0]
+                        for kind, own, ok in (("standard", p["boundary"], m["quick_ok"]),
+                                              ("ellice", p["worst"], m["safe_ok"])):
+                            if not ok:
+                                continue
+                            c = p["cfs"][kind]
+                            marks += 1
+                            tight += _dist(c, own) < 0.95 * cf_core.CLEAR * span
+        self.assertLess(tight, 0.02 * marks)
+
+    def test_clicking_a_change_gives_a_person_past_the_line(self):
+        _, s = index.route("GET", "/api/scene", "dataset=pima", None)
+        for which in ("linear", "mlp"):
+            p = s["panels"][which]
+            for kind in ("standard", "sparse"):
+                c = p["cfs"][kind]
+                code, s2 = post_scene({"dataset": "pima", "point": [c["x"], c["y"]],
+                                       "plane": p["slice"]})
+                self.assertEqual(code, 200)
+                q = s2["query"]
+                self.assertLess(math.hypot(q["x"] - c["x"], q["y"] - c["y"]), 1e-4, (which, kind))
+                self.assertLess(s2["panels"][which]["metrics"]["p_bad_erm_x0"], 0.5, (which, kind))
 
 
 class EclipseLensTests(unittest.TestCase):

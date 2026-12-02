@@ -384,7 +384,7 @@ def route(method, path, query, body, headers=None):
             if point is None:
                 return 400, {"error": "'point' must be [x, y] map coordinates"}
             plane = None
-            if data.get("plane") is not None:     # clicked on an "around" slice
+            if data.get("plane") is not None:     # the slice the clicked panel shows
                 plane = _map_plane(data["plane"])
                 if plane is None:
                     return 400, {"error": "'plane' must be {origin, axes}"}

@@ -358,21 +358,24 @@ table.chg tr.immrow .fname-cell { color: var(--muted); }
 .map-head { display: flex; align-items: baseline; justify-content: space-between;
   gap: 0.6rem 1rem; flex-wrap: wrap; margin-bottom: 0.4rem; }
 .map-head .hero-h { margin-bottom: 0; }
-#map-toggle, #around-toggle, #drivers-toggle, #ways-toggle {
+#map-toggle, #around-toggle, #lens-toggle, #drivers-toggle, #ways-toggle {
   display: inline-flex; border: 1px solid var(--line); border-radius: 999px;
   overflow: hidden; background: var(--panel); flex-shrink: 0; }
-#map-toggle button, #around-toggle button, #drivers-toggle button, #ways-toggle button {
+#map-toggle button, #around-toggle button, #lens-toggle button, #drivers-toggle button,
+#ways-toggle button {
   font: inherit; font-size: 0.82rem; font-weight: 600; padding: 0.28rem 0.85rem;
   border: 0; background: none; color: var(--muted); cursor: pointer;
 }
-#map-toggle button + button, #around-toggle button + button,
+#map-toggle button + button, #around-toggle button + button, #lens-toggle button + button,
 #drivers-toggle button + button, #ways-toggle button + button {
   border-left: 1px solid var(--line); }
 #map-toggle button[aria-pressed="true"], #around-toggle button[aria-pressed="true"],
+#lens-toggle button[aria-pressed="true"],
 #drivers-toggle button[aria-pressed="true"], #ways-toggle button[aria-pressed="true"] {
   background: var(--good-bg); color: var(--ink); }
-#map-toggle button:hover, #around-toggle button:hover, #drivers-toggle button:hover,
-#ways-toggle button:hover { color: var(--ink); }
+#map-toggle button:hover, #around-toggle button:hover, #lens-toggle button:hover,
+#drivers-toggle button:hover, #ways-toggle button:hover { color: var(--ink); }
+.lens-link { font-size: 0.8rem; }
 #plots.single { grid-template-columns: 1fr; }
 #plots.single .plot { height: 620px; }
 

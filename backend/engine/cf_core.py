@@ -302,10 +302,62 @@ def change_plane(setup, x0, panel):
     return A
 
 
+def _plane_json(plane):
+    return {"origin": [float(v) for v in plane["origin"]], "axes": np.asarray(plane["axes"]).tolist()}
+
+
+def _draw_slice(setup, which, panel, plane, lo, hi):
+    """Colour and lines of one panel on a flat slice {origin, axes}, over the box
+    [lo, hi]. Returns the slice's decode (map spots -> people, standardized)."""
+    decode = lambda Z: plane["origin"] + np.atleast_2d(np.asarray(Z, float)) @ plane["axes"]
+
+    def grid(res):
+        XX, YY = np.meshgrid(np.linspace(lo[0], hi[0], res), np.linspace(lo[1], hi[1], res))
+        return XX, YY, decode(np.column_stack([XX.ravel(), YY.ravel()]))
+    _, _, X_field = grid(FIELD_RES)
+    if which == "linear":
+        lin, ell = setup["lin"], setup["lin_ell"]
+        field = _sigmoid(lin.logit(X_field))
+
+        def line(th):
+            ln = _line_in_box(plane["axes"] @ th[:-1],
+                              float(th[:-1] @ plane["origin"] + th[-1]), lo, hi)
+            return [ln] if ln is not None else []
+        boundary = line(lin.theta)
+        fan = [ln for th in ell.sample_models(N_FAN, random_state=1) for ln in line(th)]
+        worst = line(panel["_theta_w"])
+    else:
+        mlp = setup["mlp"]
+        field = mlp.proba(X_field)
+        CX, CY, XC = grid(PLANE_RES)
+        FX, FY, XF = grid(FAN_RES)
+        H, H_fan = mlp.embed_h(XC), mlp.embed_h(XF)
+        boundary = _contour_lines(CX, CY, H, mlp.theta)
+        fan = [ln for th in mlp.ell.sample_models(N_FAN, random_state=1)
+               for ln in _contour_lines(FX, FY, H_fan, th)]
+        worst = _contour_lines(CX, CY, H, panel["_theta_w"])
+
+    panel.update(
+        field={"z": field.reshape(FIELD_RES, FIELD_RES).tolist(),
+               "x": np.linspace(lo[0], hi[0], FIELD_RES).tolist(),
+               "y": np.linspace(lo[1], hi[1], FIELD_RES).tolist()},
+        boundary=boundary, fan=fan, worst=worst)
+    return decode
+
+
+def _line_metrics(panel, rob_2d):
+    m = panel["metrics"]
+    boundary, worst = panel["boundary"], panel["worst"]
+    d_erm = _dist_to_lines(rob_2d, boundary) if boundary else None
+    d_worst = _dist_to_lines(rob_2d, worst) if worst else None
+    m["d2_cf_to_erm"] = None if d_erm is None else round(d_erm, 4)
+    m["d2_cf_to_worst"] = None if d_worst is None else round(d_worst, 4)
+    m["worst_closer"] = bool(d_worst is not None and d_erm is not None and d_worst <= d_erm + 1e-9)
+
+
 def _around(setup, which, x0, panel):
     """Redraw one panel on its slice through x0, in place."""
     A = change_plane(setup, x0, panel)
-    decode = lambda Z: np.asarray(Z, float) @ A + x0
     pts = (setup["data"].X[setup["scatter_idx"]] - x0) @ A.T
     std_2d = A @ (panel["_cf_std_full"] - x0)
     rob_2d = A @ (panel["_cf_rob_full"] - x0)
@@ -314,39 +366,12 @@ def _around(setup, which, x0, panel):
     pad = 0.08 * (hi - lo)
     lo, hi = lo - pad, hi + pad
 
-    gx, gy = np.linspace(lo[0], hi[0], FIELD_RES), np.linspace(lo[1], hi[1], FIELD_RES)
-    GX, GY = np.meshgrid(gx, gy)
-    X_field = decode(np.column_stack([GX.ravel(), GY.ravel()]))
-    if which == "linear":
-        lin, ell = setup["lin"], setup["lin_ell"]
-        field = _sigmoid(lin.logit(X_field))
-
-        def line(th):
-            ln = _line_in_box(A @ th[:-1], float(th[:-1] @ x0 + th[-1]), lo, hi)
-            return [ln] if ln is not None else []
-        boundary = line(lin.theta)
-        fan = [ln for th in ell.sample_models(N_FAN, random_state=1) for ln in line(th)]
-        worst = line(panel["_theta_w"])
-    else:
-        mlp = setup["mlp"]
-        field = mlp.proba(X_field)
-
-        def grid(res):
-            XX, YY = np.meshgrid(np.linspace(lo[0], hi[0], res), np.linspace(lo[1], hi[1], res))
-            return XX, YY, mlp.embed_h(decode(np.column_stack([XX.ravel(), YY.ravel()])))
-        CX, CY, H = grid(PLANE_RES)
-        FX, FY, H_fan = grid(FAN_RES)
-        boundary = _contour_lines(CX, CY, H, mlp.theta)
-        fan = [ln for th in mlp.ell.sample_models(N_FAN, random_state=1)
-               for ln in _contour_lines(FX, FY, H_fan, th)]
-        worst = _contour_lines(CX, CY, H, panel["_theta_w"])
-
+    plane = {"origin": x0, "axes": A}
+    _draw_slice(setup, which, panel, plane, lo, hi)
     panel.update(
-        field={"z": field.reshape(FIELD_RES, FIELD_RES).tolist(), "x": gx.tolist(), "y": gy.tolist()},
-        boundary=boundary, fan=fan, worst=worst,
         xy=[[round(float(a), 4), round(float(b), 4)] for a, b in pts],
         bounds={"x": [float(lo[0]), float(hi[0])], "y": [float(lo[1]), float(hi[1])]},
-        plane={"origin": [float(v) for v in x0], "axes": A.tolist()},
+        plane=_plane_json(plane),
     )
     panel["cfs"]["standard"].update(x=float(std_2d[0]), y=float(std_2d[1]))
     panel["cfs"]["ellice"].update(x=float(rob_2d[0]), y=float(rob_2d[1]))
@@ -356,14 +381,144 @@ def _around(setup, which, x0, panel):
     for key, cf in (("quick_on_map", panel["_cf_std_full"]), ("safe_on_map", panel["_cf_rob_full"])):
         size = float(np.linalg.norm(cf - x0))
         m[key] = 1.0 if size < 1e-9 else round(float(np.linalg.norm(A @ (cf - x0))) / size, 3)
-    d_erm = _dist_to_lines(rob_2d, boundary) if boundary else None
-    d_worst = _dist_to_lines(rob_2d, worst) if worst else None
-    m["d2_cf_to_erm"] = None if d_erm is None else round(d_erm, 4)
-    m["d2_cf_to_worst"] = None if d_worst is None else round(d_worst, 4)
-    m["worst_closer"] = bool(d_worst is not None and d_erm is not None and d_worst <= d_erm + 1e-9)
+    _line_metrics(panel, rob_2d)
     m.update(_drawn_right(setup, which, lambda x: x0 + A.T @ (A @ (x - x0)), x0,
                           panel["_cf_std_full"], panel["_cf_rob_full"],
                           panel["_cf_sparse_full"], panel["_theta_w"]))
+
+
+# The shared map's spots, read as a typical person with two values moved, can put a
+# person or their change on the wrong side of the drawn line: most of a change is in
+# values the flat map can't show. So once a person is picked, each panel is drawn on a
+# slice through them instead. Spots keep their places (everyone's dots don't move),
+# but the slice is tilted so the smallest and safest changes lie on it exactly where
+# they are drawn. A flat slice can't hold a third change as well, so the fewest-changes
+# one is moved to the nearest spot with its chance when the slice has it on the wrong
+# side (_sparse_spot).
+def _person_slice(setup, x0, panel):
+    lens = setup["lens"]
+    z0 = lens.embed(x0)[0]
+    P = lens.comp.T @ lens.comp
+    moves = [panel["_cf_std_full"] - x0, panel["_cf_rob_full"] - x0]
+    D = np.column_stack([lens.comp @ v for v in moves])            # where they are drawn
+    R = np.column_stack([v - P @ v for v in moves])                # what the map can't show
+    gram = D @ D.T
+    B = lens.comp.T.copy()
+    if np.trace(gram) > 1e-12:
+        B += R @ D.T @ np.linalg.inv(gram + 1e-9 * np.trace(gram) * np.eye(2))
+    return {"origin": x0 - B @ z0, "axes": B.T}
+
+
+def _sparse_spot(setup, which, x0, panel, decode, res=240):
+    """Where the fewest-changes mark goes: its own spot when the slice has it on its
+    real side of the line, else the nearest spot where the slice reaches the same
+    chance (None if no spot on the map does)."""
+    lens, (lo, hi) = setup["lens"], setup["bounds"]
+    logit = setup["lin"].logit if which == "linear" else setup["mlp"].logit
+    cf = panel["_cf_sparse_full"]
+    zp = lens.embed(cf)[0]
+    toward = 1.0 if TARGET_CLASS == 1 else -1.0      # target side: toward * logit > 0
+    target = toward * float(logit(cf[None, :])[0])
+    side = lambda Z: toward * logit(decode(Z))
+    if target <= 0 or side(zp)[0] > 0:
+        return zp
+    XX, YY = np.meshgrid(np.linspace(lo[0], hi[0], res), np.linspace(lo[1], hi[1], res))
+    Z = np.column_stack([XX.ravel(), YY.ravel()])
+    ok = Z[side(Z) >= target]
+    if not len(ok):
+        return None
+    far = ok[np.argmin(np.linalg.norm(ok - zp, axis=1))]
+    a, b = 0.0, 1.0                                  # refine along zp -> far, past grid size
+    for _ in range(30):
+        mid = 0.5 * (a + b)
+        if side(zp + mid * (far - zp))[0] >= target:
+            b = mid
+        else:
+            a = mid
+    return zp + b * (far - zp)
+
+
+CLEAR = 0.02     # change marks sit at least this share of the map's width clear of their line
+
+
+def _dist_to_segments(P, lines):
+    """Distance from each of the points P (n x 2) to the nearest of the polylines."""
+    segs = [(np.column_stack([ln["x"], ln["y"]])) for ln in lines]
+    A = np.vstack([v[:-1] if len(v) > 1 else v for v in segs])
+    B = np.vstack([v[1:] if len(v) > 1 else v for v in segs])
+    AB = B - A
+    AP = P[:, None, :] - A[None, :, :]
+    t = np.clip((AP * AB).sum(-1) / np.maximum((AB ** 2).sum(-1), 1e-18), 0.0, 1.0)
+    return np.linalg.norm(AP - t[..., None] * AB, axis=-1).min(1)
+
+
+def _clear_marks(setup, which, panel, decode, lo, hi, star):
+    """Draw each change mark just clear of its line on the shared map. A smallest
+    change lands right at the line, so its mark would sit on it and look like it falls
+    short. A mark moves to the nearest spot that is clear of its line(s) and still on
+    its own side of them; moved marks get "clear_of_line". ("Around this person" keeps
+    marks exact: there the arrows show each change's true size.)"""
+    m = panel["metrics"]
+    if not m["pred_bad"]:
+        return
+    toward = 1.0 if TARGET_CLASS == 1 else -1.0      # target side: toward * logit > 0
+    th = panel["_theta_w"]
+    if which == "linear":
+        model = lambda X: toward * setup["lin"].logit(X)
+        strict = lambda X: toward * (X @ th[:-1] + th[-1])
+    else:
+        model = lambda X: toward * setup["mlp"].logit(X)
+        strict = lambda X: toward * setup["mlp"].logit_of_theta(th, X)
+    clear = CLEAR * float(hi[0] - lo[0])
+    ring = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
+    ring = np.column_stack([np.cos(ring), np.sin(ring)])
+    # The safe mark should clear both lines; where they cross at a shallow angle
+    # nothing near does, so then it only has to clear its own (dashed) one.
+    for kind, ok, tries, sides in (
+            ("standard", m["quick_ok"], (panel["boundary"],), (model,)),
+            ("sparse", m["sparse_ok"], (panel["boundary"],), (model,)),
+            ("ellice", m["safe_ok"], (panel["boundary"] + panel["worst"], panel["worst"]),
+             (model, strict))):
+        c = panel["cfs"][kind]
+        z = np.array([c["x"], c["y"]], float)
+        good = lambda P: np.all([s(decode(P)) > 0 for s in sides], axis=0)
+        if not ok or not good(z[None, :])[0]:
+            continue
+        arrow = z - star
+        arrow = arrow / np.linalg.norm(arrow) if np.linalg.norm(arrow) > 1e-12 else np.zeros(2)
+        for lines in tries:
+            if not lines or _dist_to_segments(z[None, :], lines)[0] >= clear:
+                break
+            # nearest spot on growing rings; ties go to the one carrying the arrow on
+            best = None
+            for r in clear * np.array([0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0]):
+                P = z + r * ring
+                fit = good(P) & (_dist_to_segments(P, lines) >= clear)
+                if fit.any():
+                    best = P[fit][np.argmax(ring[fit] @ arrow)]
+                    break
+            if best is not None:
+                c.update(x=float(best[0]), y=float(best[1]), clear_of_line=True)
+                break
+
+
+def _through_person(setup, which, x0, panel):
+    """Redraw one panel of the shared map on its slice through x0, in place."""
+    plane = _person_slice(setup, x0, panel)
+    lo, hi = setup["bounds"]
+    decode = _draw_slice(setup, which, panel, plane, lo, hi)
+    panel["slice"] = _plane_json(plane)
+    lens = setup["lens"]
+    _line_metrics(panel, lens.embed(panel["_cf_rob_full"])[0])
+    m = panel["metrics"]
+    m.update(_drawn_right(setup, which, lambda x: decode(lens.embed(x))[0], x0,
+                          panel["_cf_std_full"], panel["_cf_rob_full"],
+                          panel["_cf_sparse_full"], panel["_theta_w"]))
+    spot = _sparse_spot(setup, which, x0, panel, decode)
+    if spot is not None and not m["sparse_drawn_right"]:
+        panel["cfs"]["sparse"].update(x=float(spot[0]), y=float(spot[1]))
+        m["sparse_drawn_right"] = m["sparse_moved"] = True
+    _clear_marks(setup, which, panel, decode, lo, hi, lens.embed(x0)[0])
 
 
 def _theta_line(lens, theta, bounds):
@@ -409,22 +564,31 @@ def _contour_lines(GX, GY, F_grid, theta, level=0.0, max_pts=350):
     return lines
 
 
-def _dist_to_lines(pt, lines):
-    """2D distance from a point to a set of polylines (segment-exact)."""
-    best = np.inf
+def _nearest_on_lines(pt, lines):
+    """2D distance from a point to a set of polylines (segment-exact), and the
+    nearest point on them."""
+    best, at = np.inf, None
     p = np.asarray(pt, float)
     for ln in lines:
         v = np.column_stack([ln["x"], ln["y"]])
         if len(v) == 1:
-            best = min(best, float(np.linalg.norm(v[0] - p)))
-            continue
-        a, b = v[:-1], v[1:]
-        ab = b - a
-        t = np.clip(np.einsum("ij,ij->i", p - a, ab) /
-                    np.maximum((ab ** 2).sum(1), 1e-18), 0.0, 1.0)
-        proj = a + t[:, None] * ab
-        best = min(best, float(np.linalg.norm(proj - p, axis=1).min()))
-    return best
+            proj = v
+        else:
+            a, b = v[:-1], v[1:]
+            ab = b - a
+            t = np.clip(np.einsum("ij,ij->i", p - a, ab) /
+                        np.maximum((ab ** 2).sum(1), 1e-18), 0.0, 1.0)
+            proj = a + t[:, None] * ab
+        d = np.linalg.norm(proj - p, axis=1)
+        k = int(np.argmin(d))
+        if d[k] < best:
+            best, at = float(d[k]), proj[k]
+    return best, at
+
+
+def _dist_to_lines(pt, lines):
+    """2D distance from a point to a set of polylines (segment-exact)."""
+    return _nearest_on_lines(pt, lines)[0]
 
 
 def _pick_query(setup):
@@ -454,9 +618,9 @@ def _custom_x0(setup, custom):
 def decode_point(dataset_key, point, eps=0.03, plane=None, lens=None):
     """The person the map places at a 2-D position, in real units.
 
-    The map is linear with orthonormal axes, so this is its exact inverse and the
-    person lands where the click was. ``plane`` ({origin, axes}, standardized) is a
-    panel's slice from the "around this person" view; without it the shared map is used. Values keep six significant digits (well
+    The map is linear, so this is its exact inverse and the person lands where the
+    click was. ``plane`` ({origin, axes}, standardized) is the slice a panel was
+    drawn on (its "plane" or "slice"); without it the shared map is used. Values keep six significant digits (well
     under a pixel, even for small-scale features), so whole-number features can
     come back fractional. Also returns the features that fall outside the
     observed data.
@@ -908,6 +1072,9 @@ def get_scene(dataset_key, eps=0.03, query_id=None, custom=None, constraints=Non
         for which, p in panels.items():
             _around(setup, which, x0, p)
         query["x"], query["y"] = 0.0, 0.0
+    elif lens.is_linear:
+        for which, p in panels.items():
+            _through_person(setup, which, x0, p)
 
     deltas = _feature_deltas(setup, x0, panels, rule)
     for j, row in enumerate(deltas):

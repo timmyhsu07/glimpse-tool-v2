@@ -25,7 +25,7 @@ const PENDING_KEY = "glimpse-pending-save";
 const VIEW_KEY = "glimpse-map-view";
 const GRAPH_KEY = "glimpse-old-graph";
 const AROUND_KEY = "glimpse-map-around";
-const LENS_KEY = "glimpse-dev-lens";          // developer option: "eclipse" or unset (PCA)
+const LENS_KEY = "glimpse-dev-lens";          // map layout: "eclipse" or unset (PCA)
 let sceneSeq = 0;
 const DISPUTED_SHARE = 0.15;      // "most disputed" = this share with the widest ranges
 let mapView = "both";
@@ -133,12 +133,17 @@ function buildPanelTraces(scene, which) {
     name: "person", showlegend: false, customdata: [q.id],
     hovertemplate: `${qName}<extra></extra>`,
   });
+  // Marks sit just clear of their line, so the note says where the change really lands.
+  const markName = (pt, name) => name + (pt.clear_of_line
+    ? " (drawn just clear of its line; the change itself lands right at it)" : "");
   if (quickOk(scene, which))
-    traces.push(markerTrace(cf.standard, P.quick, "quick change", "x", 11));
+    traces.push(markerTrace(cf.standard, P.quick, markName(cf.standard, "quick change"), "x", 11));
   if (sparseOk(scene, which) && scene.panels[which].metrics.pred_bad)
-    traces.push(markerTrace(cf.sparse, P.line, "fewest changes", "diamond", 10));
+    traces.push(markerTrace(cf.sparse, P.line, scene.panels[which].metrics.sparse_moved
+      ? "fewest changes (moved to the nearest spot where the map reaches its chance)"
+      : markName(cf.sparse, "fewest changes"), "diamond", 10));
   if (safeOk(scene, which))
-    traces.push(markerTrace(cf.ellice, P.safe, "safe change", "square", 10));
+    traces.push(markerTrace(cf.ellice, P.safe, markName(cf.ellice, "safe change"), "square", 10));
   traces.push({
     type: "scatter", mode: "markers", x: [null], y: [null], name: "what if",
     marker: { size: 16, symbol: "star-open", color: P.whatif, line: { width: 2 } },
@@ -1729,11 +1734,12 @@ el("around-toggle").addEventListener("click", (e) => {
   if (b && b.dataset.around !== state.view) setAround(b.dataset.around, true);
 });
 try { setAround(localStorage.getItem(AROUND_KEY), false); } catch (e) { setAround("everyone", false); }
-el("around-tip").innerHTML = G.tip("Everyone: one map for all people. Around this person: " +
-  "each map is rebuilt around the star, so both suggested changes show at their true " +
-  "distance and direction.");
+el("around-tip").innerHTML = G.tip("Everyone: everyone’s dots keep their places. The " +
+  "colours and lines are worked out for the star, so the star and its changes sit on the " +
+  "side of the line where they really are. Around this person: each map is rebuilt " +
+  "around the star, so both suggested changes show at their true distance and direction.");
 
-// ---- developer option: draw the shared map with ECLIPSE (experimental) instead of PCA
+// ---- map layout: PCA (default) or ECLIPSE
 
 function setLens(lens, redraw) {
   state.lens = lens === "eclipse" ? "eclipse" : null;
@@ -1741,12 +1747,18 @@ function setLens(lens, redraw) {
     if (state.lens) localStorage.setItem(LENS_KEY, state.lens);
     else localStorage.removeItem(LENS_KEY);
   } catch (e) {}
-  el("dev-eclipse").checked = !!state.lens;
-  el("lens-badge").hidden = !state.lens;
+  for (const b of el("lens-toggle").querySelectorAll("button"))
+    b.setAttribute("aria-pressed", String(b.dataset.lens === (state.lens || "pca")));
   if (redraw && lastScene && !loading) refresh();
 }
-el("dev-eclipse").addEventListener("change", (e) => setLens(e.target.checked ? "eclipse" : null, true));
+el("lens-toggle").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-lens]");
+  if (b && b.dataset.lens !== (state.lens || "pca")) setLens(b.dataset.lens, true);
+});
 try { setLens(localStorage.getItem(LENS_KEY), false); } catch (e) { setLens(null, false); }
+el("lens-tip").innerHTML = G.tip("How the map is laid out. PCA spreads people out along the " +
+  "ways they differ most. ECLIPSE tilts the map toward the models: left to right roughly " +
+  "follows the score, and it keeps the directions where good models disagree.");
 
 el("map-toggle").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-view]");
@@ -1788,7 +1800,8 @@ function onClick(div, e) {
   } else {
     const fl = div._fullLayout, which = div === plotDivs.linear ? "linear" : "mlp";
     state.point = [fl.xaxis.p2d(at[0]), fl.yaxis.p2d(at[1])];
-    state.plane = (lastScene && lastScene.panels[which].plane) || null;
+    const panel = lastScene && lastScene.panels[which];
+    state.plane = (panel && (panel.plane || panel.slice)) || null;   // the slice this panel shows
     state.query = null;
   }
   selectedProfile = "";
@@ -1821,9 +1834,9 @@ function dotAt(div, [px, py]) {
   return best;
 }
 
-// On the shared map a point is drawn where its look-alike sits: the values the flat map
-// can't show are set to typical ones. Say when that puts the star or a change on the
-// wrong side of its line, panel by panel, and offer the exact view.
+// The shared map is drawn through the person so the star and changes land on their real
+// side (see _person_slice in cf_core). Should one still land wrong, say so, panel by
+// panel, and offer the exact view.
 const PANEL_NAME = { linear: "Simple", mlp: "Flexible" };
 function offMapNote(scene) {
   if (scene.view === "around") return "";
@@ -1833,6 +1846,7 @@ function offMapNote(scene) {
     if (m.star_drawn_right === false) marks.push("★ this person");
     if (!m.pred_bad) { if (marks.length) issues.push([which, marks]); continue; }
     if (quickOk(scene, which) && m.quick_drawn_right === false) marks.push("✕ smallest change");
+    if (sparseOk(scene, which) && m.sparse_drawn_right === false) marks.push("◆ fewest changes");
     if (safeOk(scene, which) && m.safe_drawn_right === false) marks.push("▪ safest change");
     if (marks.length) issues.push([which, marks]);
   }

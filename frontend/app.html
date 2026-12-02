@@ -47,7 +47,7 @@
   <section id="hero">
     <div id="hero-maps">
       <div class="map-head">
-        <h2 class="hero-h">Map <span id="lens-badge" class="dev-badge" hidden>ECLIPSE · dev</span>
+        <h2 class="hero-h">Map
           <span id="map-tip"></span>
           <span class="sub">Click anywhere · drag a box to zoom</span></h2>
         <label class="map-style-control" for="map-style">
@@ -69,6 +69,10 @@
           <button type="button" data-view="mlp" aria-pressed="false">Flexible</button>
           <button type="button" data-view="both" aria-pressed="true">Both</button>
         </div>
+        <div id="lens-toggle" role="group" aria-label="How the map is laid out">
+          <button type="button" data-lens="pca" aria-pressed="true">PCA</button>
+          <button type="button" data-lens="eclipse" aria-pressed="false">ECLIPSE</button>
+        </div><span id="lens-tip"></span><a class="sub lens-link" href="/eclipse.html">ECLIPSE vs PCA</a>
         <button type="button" class="tool-btn" id="find-me" aria-label="Center the map on this person">Center on ★</button>
         <span class="zoom-group" role="group" aria-label="Zoom">
           <button type="button" class="tool-btn zoom-btn" id="zoom-out" aria-label="Zoom out">−</button>
@@ -94,13 +98,6 @@
       </section>
       <p id="map-note" role="status" hidden></p>
       <ul id="legend"></ul>
-      <aside id="dev-box" class="wip-card dev-card" aria-label="Developer options">
-        <div class="wip-tag">[developer · wip]</div>
-        <label class="switch"><input type="checkbox" id="dev-eclipse">
-          Draw the map with ECLIPSE (experimental)</label>
-        <p class="sub">The site uses PCA. ECLIPSE tilts the map toward the model.
-          <a href="/eclipse.html">ECLIPSE vs PCA</a></p>
-      </aside>
     </div>
 
     <aside id="hero-risk">
